@@ -6,12 +6,12 @@ from typing import TYPE_CHECKING, Callable
 from components.composite.SubjectPicker import SubjectPicker
 from components.composite.TimerControls import TimerControls
 from components.composite.TimerModePanel import TimerModePanel
+from core.DiscordPresence import PresenceSnapshot
 from core.SubjectUtils import SubjectUtils
 from core.Timer import Timer
 
 if TYPE_CHECKING:
     from core.DBManager import DBManager
-    from core.DiscordRPCManager import DiscordRPCManager
     from core.PomoUtils import PomoUtils
     from core.SubjectUtils import SubjectActions
 
@@ -33,12 +33,11 @@ class TimerPageUtils:
         self._pomodoro, self._break = (x // 60 for x in self._db.get_session_lengths())
 
         self._timer: Timer = Timer(self._pomodoro, self._break)
-        if not self._utilities.mobile_mode():
-            self._RPC: DiscordRPCManager | None = self._utilities.get_RPC(
-                self._timer_payload
-            )
-
         self._subject_utils: SubjectUtils = self._utilities.get_subject_utils()
+        self._completion: PresenceSnapshot | None = None
+        rpc = utilities.get_RPC()
+        if rpc is not None:
+            rpc.snapshot = self._presence_snapshot
         self._subject_actions: SubjectActions = self._subject_utils.get_actions()
         self._timer_actions_alerts = TimerActionsAlerts(
             self._upper_timer_limit,
@@ -57,17 +56,28 @@ class TimerPageUtils:
             self._timer, self._timer_controls.update_page_time
         )
 
-    def _timer_payload(self) -> TimerRPCPayload:
-        return TimerRPCPayload(
-            self._subject_utils.get_current_subject(),
-            self._subject_utils.get_current_subject_type(),
-            self._timer.in_productive_mode(),
-            self._timer.in_stopwatch_mode(),
-            self._timer.get_current_time(),
-            self._timer.get_current_time_in_seconds(),
-            self._timer.is_paused(),
-            self._timer.is_running(),
-            self._timer.timer_ended(),
+    def _presence_snapshot(self) -> PresenceSnapshot:
+        if self._timer.is_running():
+            self._completion = None
+            if self._timer.is_paused():
+                stage = "paused"
+            else:
+                stage = "study" if self._timer.in_productive_mode() else "break"
+            return self._capture_presence(stage)
+        return self._completion or self._capture_presence("idle")
+
+    def _capture_presence(self, stage: str) -> PresenceSnapshot:
+        subject = self._subject_utils.get_current_subject()
+        return PresenceSnapshot(
+            stage=stage,
+            subject=subject,
+            subject_type=self._subject_utils.get_current_subject_type()
+            if subject
+            else "",
+            productive=self._timer.in_productive_mode(),
+            stopwatch=self._timer.in_stopwatch_mode(),
+            elapsed=max(0, self._timer.get_time_elapsed_in_seconds()),
+            remaining=max(0, self._timer.get_current_time_in_seconds()),
         )
 
     def get_subject_picker(self) -> SubjectPicker:
@@ -96,6 +106,7 @@ class TimerPageUtils:
         return False
 
     def _timer_finished(self) -> None:
+        self._completion = self._capture_presence("completed")
         current_subject: str = self._subject_utils.get_current_subject()
         if self._timer.in_stopwatch_mode() and self._timer.in_productive_mode():
             self._db.add_session(
@@ -112,6 +123,9 @@ class TimerPageUtils:
         self._utilities.play_finished()
         self._utilities.simple_alert("Timer Finished!")
         self._reset_timer()
+        rpc = self._utilities.get_RPC()
+        if rpc is not None:
+            self._utilities.run_task(rpc.timer_changed)
 
     def _upper_timer_limit(self) -> None:
         if self._timer.in_productive_mode():
@@ -139,19 +153,6 @@ class TimerPageUtils:
         self._timer_mode_panel.reset_mode()
         self._timer_controls.reset_buttons()
         self._timer_controls.update_page_time()
-
-
-@dataclass
-class TimerRPCPayload:
-    subject_name: str
-    subject_type: str
-    productive: bool
-    stopwatch: bool
-    current_time: str
-    current_time_seconds: int
-    paused: bool
-    running: bool
-    ended: bool
 
 
 @dataclass

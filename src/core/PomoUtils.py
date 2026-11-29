@@ -11,7 +11,6 @@ from core.SubjectUtils import SubjectUtils
 
 if TYPE_CHECKING:
     from core.DBManager import DBManager
-    from core.TimerPageUtils import TimerRPCPayload
 
 
 class PomoUtils:
@@ -24,7 +23,7 @@ class PomoUtils:
         if mobile_mode:
             self._RPC = None
         else:
-            self._RPC = DiscordRPCManager()
+            self._RPC = DiscordRPCManager(db.get_discord_settings())
             self._page.run_task(self._RPC.start_RPC)
         self._finished_audio = fta.Audio(
             src="audio/finished_sound.mp3",
@@ -132,12 +131,13 @@ class PomoUtils:
     def play_finished(self) -> None:
         self.run_task(self._finished_audio.play)
 
-    def get_RPC(
-        self, payload: Callable[[], TimerRPCPayload]
-    ) -> DiscordRPCManager | None:
-        if self._RPC is not None:
-            self._RPC.set_payload(payload)
+    def get_RPC(self) -> DiscordRPCManager | None:
         return self._RPC
+
+    async def close_window(self) -> None:
+        if self._RPC is not None:
+            await self._RPC.shutdown()
+        await self._page.window.close()
 
     def update_page(self) -> None:
         self._page.update()

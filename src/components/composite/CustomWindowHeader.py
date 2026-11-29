@@ -1,12 +1,17 @@
-import asyncio
-from typing import cast
+from typing import Awaitable, Callable, cast
 
 import flet as ft
 
 
 class DesktopWindowHeader(ft.Container):
-    def __init__(self, extra_controls: ft.Row | None = None):
+    def __init__(
+        self,
+        extra_controls: ft.Row | None = None,
+        *,
+        on_close: Callable[[], Awaitable[None]] | None = None,
+    ):
         super().__init__(height=30)
+        self._on_close = on_close
         self._close_button = ft.IconButton(
             icon=ft.Icons.CLOSE,
             icon_size=16,
@@ -64,9 +69,12 @@ class DesktopWindowHeader(ft.Container):
 
         self.content = ft.WindowDragArea(content=labels)
 
-    def _close_app(self, e: ft.Event[ft.IconButton]) -> None:
-        p = cast(ft.Page, self.page)
-        asyncio.create_task(p.window.close())
+    async def _close_app(self, e: ft.Event[ft.IconButton]) -> None:
+        if self._on_close is not None:
+            await self._on_close()
+        else:
+            p = cast(ft.Page, self.page)
+            await p.window.close()
 
     def _minimise_app(self, e: ft.Event[ft.IconButton]) -> None:
         p = cast(ft.Page, self.page)

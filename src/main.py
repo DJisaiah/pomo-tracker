@@ -8,6 +8,7 @@ from core.DBManager import DBManager
 from core.enums import StyleTokens
 from core.PomoUtils import PomoUtils
 from pages.FeedPage import FeedPage
+from pages.SettingsPage import SettingsPage
 from pages.StatsPage import StatsPage
 from pages.TimerPage import TimerPage
 
@@ -64,8 +65,9 @@ def setup_pages(page: ft.Page, utilities: PomoUtils, db: DBManager):
             "Timer": ft.Icon(ft.Icons.HOURGLASS_TOP, color=ft.Colors.WHITE_70),
             "Stats": ft.Icon(ft.Icons.LEADERBOARD, color=ft.Colors.WHITE_70),
             "Feed": ft.Icon(ft.Icons.SUBJECT, color=ft.Colors.WHITE_70),
+            "Settings": ft.Icon(ft.Icons.SETTINGS, color=ft.Colors.WHITE_70),
         },
-        [timer_page, stats_page, feed_page],
+        [timer_page, stats_page, feed_page, SettingsPage(utilities)],
     )
 
     if utilities.mobile_mode():
@@ -91,7 +93,8 @@ def setup_pages(page: ft.Page, utilities: PomoUtils, db: DBManager):
         )
     else:
         page.add(
-            CustomWindowHeader.DesktopWindowHeader(), pages_nav_bar.get_nav_bar(False)
+            CustomWindowHeader.DesktopWindowHeader(on_close=utilities.close_window),
+            pages_nav_bar.get_nav_bar(False),
         )
     page.update()
 

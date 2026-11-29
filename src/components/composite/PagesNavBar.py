@@ -74,7 +74,7 @@ class DesktopNavigation(ft.Tabs):
 
         super().__init__(
             selected_index=0,
-            length=3,
+            length=len(controller._views),
             animation_duration=300,
             content=ft.Column(controls=[tabs, tab_views], expand=True),
             on_change=self._on_change,

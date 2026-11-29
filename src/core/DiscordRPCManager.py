@@ -2,156 +2,105 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Callable
+from contextlib import suppress
+from typing import Callable
 
-# from dotenv import load_dotenv
+from pypresence.exceptions import DiscordNotFound, InvalidID, InvalidPipe
 from pypresence.presence import AioPresence
 
-if TYPE_CHECKING:
-    from core.TimerPageUtils import TimerRPCPayload
+from core.DiscordPresence import DiscordSettings, PresenceSnapshot, build_activity
 
-
-# load_dotenv()
+PROJECT_BUTTON = {
+    "label": "Try Pomo-Tracker",
+    "url": "https://github.com/DJisaiah/pomo-tracker/",
+}
 
 
 class DiscordRPCManager:
-    def __init__(self):
-        # self._client_id = os.getenv("DISCORD_CLIENT_ID", "1448550878255513710")
-        self._client_id = "1448550878255513710"
-        self._state: str = "A great study sesh is on the way"
-        self._details: str = "Opening books"
-        self._name: str = "Pomo-Tracker"
-        self._end_epoch: int | None = None
-        self._start_epoch: int | None = None
-        self._current_subject: str = "Nothing"
-        self._RPC: AioPresence | None = None
-        self._connected: bool = False
-        self._payload: Callable[[], TimerRPCPayload] | None = None
+    def __init__(self, settings: DiscordSettings):
+        self.settings = settings
+        self.status = "Waiting for Discord…"
+        self.on_status: Callable[[str], None] | None = None
+        self.snapshot: Callable[[], PresenceSnapshot] = PresenceSnapshot
+        self._rpc: AioPresence | None = None
+        self._wake = asyncio.Event()
+        self._stopped = False
+        self._closed = asyncio.Event()
+        self._has_activity = False
 
-    def set_payload(self, payload: Callable[[], TimerRPCPayload]) -> None:
-        self._payload = payload
+    async def configure(self, settings: DiscordSettings) -> None:
+        self.settings = settings
+        self._wake.set()
 
-    async def _connect(self) -> bool:
-        """Attempt to establish connection to Discord RPC.
+    async def timer_changed(self) -> None:
+        self._wake.set()
 
-        Returns True if successful.
-        """
-        try:
-            if self._RPC is None:
-                self._RPC = AioPresence(self._client_id)
-            await self._RPC.connect()
-            self._connected = True
-            return True
-        except Exception:
-            self._connected = False
-            return False
+    async def shutdown(self) -> None:
+        self._stopped = True
+        self._wake.set()
+        await self._closed.wait()
 
-    async def _update_presence(self) -> bool:
-        """Update presence status.
+    async def _disconnect(self) -> None:
+        rpc, self._rpc = self._rpc, None
+        self._has_activity = False
+        if rpc is not None:
+            if rpc.sock_writer is not None:
+                with suppress(Exception):
+                    await asyncio.wait_for(rpc.clear(), 2)
+                with suppress(Exception):
+                    rpc.sock_writer.close()
 
-        Returns True if successful, False if connection lost.
-        """
-        try:
-            if self._RPC is not None:
-                await self._RPC.update(
-                    state=self._state,
-                    details=self._details,
-                    name=self._name,
-                    end=self._end_epoch,
-                    large_image="icon",
-                    buttons=[
-                        {
-                            "label": "Try Pomo-Tracker",
-                            "url": "https://github.com/DJisaiah/pomo-tracker/",
-                        }
-                    ],
-                )
-            if self._payload is not None:
-                self.timer_state_listener(self._payload())
-            return True
-        except Exception:
-            self._connected = False
-            return False
+    async def _sync(self) -> None:
+        settings = self.settings
+        if self._rpc is not None and (
+            not settings.enabled or self._rpc.client_id != settings.client_id
+        ):
+            await self._disconnect()
+
+        if not settings.enabled:
+            self.status = "Rich Presence is disabled."
+            return
+
+        activity = build_activity(settings, self.snapshot(), int(time.time()))
+        if activity is None:
+            if self._rpc is not None and self._has_activity:
+                await asyncio.wait_for(self._rpc.clear(), 3)
+                self._has_activity = False
+            self.status = "Session ended. No activity is being shared."
+            return
+
+        if self._rpc is None:
+            self._rpc = AioPresence(settings.client_id)
+            await asyncio.wait_for(self._rpc.connect(), 3)
+
+        if settings is not self.settings or self._stopped:
+            return
+        await asyncio.wait_for(
+            self._rpc.update(**activity, buttons=[PROJECT_BUTTON]), 3
+        )
+        self._has_activity = True
+        self.status = "Connected. Activity sent to Discord."
 
     async def start_RPC(self) -> None:
-        """Start the RPC update loop with automatic reconnection on connection loss."""
-        while True:
-            if not self._connected:
-                # Attempt to connect (or reconnect) to Discord
-                if not await self._connect():
-                    # Wait before retrying connection
-                    await asyncio.sleep(5)
-                    continue
-
-            # Update presence while connected
-            if not await self._update_presence():
-                # Connection was lost, will attempt to reconnect on next iteration
-                continue
-
-            # Wait before next update
-            await asyncio.sleep(5)
-
-    def update_details(self, new_state: str) -> None:
-        self._details = new_state
-
-    def update_state(
-        self,
-        new_state: str,
-        end_epoch: int | None = None,
-        start_epoch: int | None = None,
-    ) -> None:
-        self._state = new_state
-        if end_epoch:
-            self._end_epoch = end_epoch
-        else:
-            self._end_epoch = None
-        if start_epoch:
-            self._start_epoch = start_epoch
-        else:
-            self._start_epoch = None
-
-    def timer_state_listener(self, payload: TimerRPCPayload) -> None:
-        if payload.productive:
-            if payload.running:
-                if payload.paused:
-                    self.update_details("Timer paused")
-                    self.update_state(
-                        f"was {payload.subject_type} {payload.subject_name}"
-                    )
-                elif payload.stopwatch:
-                    self.update_details(f"Stopwatch Mode: {payload.subject_type}")
-                    self.update_state(
-                        payload.subject_name,
-                        int(time.time()) + payload.current_time_seconds,
-                    )
-                else:
-                    self.update_details(payload.subject_type)
-                    self.update_state(
-                        payload.subject_name,
-                        int(time.time()) + payload.current_time_seconds,
-                    )
-            elif payload.ended:
-                self.update_details("Timer finished!")
-                self.update_state(f"another sesh of {payload.subject_name} in the bag")
-        else:
-            if payload.running:
-                if payload.paused:
-                    self.update_details("Timer paused")
-                    self.update_state("taking a break...from a break?")
-                elif payload.stopwatch:
-                    self.update_details("How long I can take a break for?")
-                    self.update_state(payload.current_time)
-                elif payload.ended:
-                    self.update_details("Timer finished!")
-                    self.update_state(
-                        f"Rested up from {payload.subject_name}. Back to business..."
-                    )
-                else:
-                    self.update_details(f"Taking a break from {payload.subject_name}")
-                    self.update_state(
-                        "Do people read this?",
-                        int(time.time()) + payload.current_time_seconds,
-                    )
-            elif payload.ended:
-                self.update_details("Break Timer finished!")
-                self.update_state(f"another sesh of {payload.subject_name} in the bag")
+        try:
+            while not self._stopped:
+                self._wake.clear()
+                previous_status = self.status
+                try:
+                    await self._sync()
+                except (DiscordNotFound, InvalidPipe):
+                    self.status = "Discord desktop is closed or unavailable."
+                    await self._disconnect()
+                except InvalidID:
+                    self.status = "Discord rejected the Application ID."
+                    await self._disconnect()
+                except Exception:
+                    self.status = "Discord connection failed. The app will retry."
+                    await self._disconnect()
+                if self.on_status is not None and self.status != previous_status:
+                    self.on_status(self.status)
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), 5)
+        finally:
+            await self._disconnect()
+            self._closed.set()

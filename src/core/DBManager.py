@@ -1,7 +1,12 @@
+import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
+from dataclasses import asdict
 from datetime import datetime
+
+from core.DiscordPresence import DiscordSettings
 
 
 class DBManager:
@@ -99,6 +104,12 @@ class DBManager:
     def get_session_lengths(self) -> tuple[int, int]:
         return self._local.get_session_lengths()
 
+    def get_discord_settings(self) -> DiscordSettings:
+        return self._local.get_discord_settings()
+
+    def save_discord_settings(self, settings: DiscordSettings) -> None:
+        self._local.save_discord_settings(settings)
+
     def change_session_lengths(self, pomo: int, breaks: int) -> None:
         self._local.change_session_lengths(pomo, breaks)
 
@@ -161,6 +172,9 @@ class LocalDB:
             cursor.execute(sessions_table)
             cursor.execute(settings_table)
             cursor.execute(insert_default_settings)
+            settings_columns = cursor.execute("PRAGMA table_info(settings)").fetchall()
+            if "discord_presence" not in {column[1] for column in settings_columns}:
+                cursor.execute("ALTER TABLE settings ADD COLUMN discord_presence TEXT")
 
             # older tables still exist
             subjects_columns_check = "PRAGMA table_info(subjects)"
@@ -175,6 +189,20 @@ class LocalDB:
                 cursor.execute(add_subject_image_query)
 
             conn.commit()
+
+    def get_discord_settings(self) -> DiscordSettings:
+        with closing(sqlite3.connect(self._database_path)) as conn:
+            row = conn.execute(
+                "SELECT discord_presence FROM settings WHERE id = 1"
+            ).fetchone()
+        return DiscordSettings(**json.loads(row[0])) if row[0] else DiscordSettings()
+
+    def save_discord_settings(self, settings: DiscordSettings) -> None:
+        with closing(sqlite3.connect(self._database_path)) as conn, conn:
+            conn.execute(
+                "UPDATE settings SET discord_presence = ? WHERE id = 1",
+                (json.dumps(asdict(settings)),),
+            )
 
     def add_subject(
         self, subject_name: str, subject_type: str, subject_image: str
